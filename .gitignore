@@ -3,5 +3,3 @@ obj/
 .vs/
 *.user
 *.suo
-push.bat
-push-clean.bat
