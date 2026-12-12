@@ -10,73 +10,254 @@
 
 ---
 
-# Smash House POS - Project Documentation
+# Smash House POS
 
-**Contents:** [1. Introduction](#1-introduction) · [2. Problem Definition](#2-problem-definition) · [3. Proposed Solution](#3-proposed-solution) · [4. Phase 1 - GUI](#4-phase-1---gui) · [5. Phase 2 - Events](#5-phase-2---events) · [6. Phase 3 - Visualisation](#6-phase-3---visualisation) · [7. Phase 4 - Database Design](#7-phase-4---database-design) · [8. Phase 5 - Networking and Threads](#8-phase-5---networking-and-threads)
+**Contents:**
+[A. Problem Definition & Requirements](#a-problem-definition--requirements) ·
+[B. Technical Documentation](#b-technical-documentation) ·
+[C. Detailed Documentation (screens, events, charts, database, networking)](#c-detailed-documentation)
 
-Download: [Word (.docx)](Smash%20House%20POS%20-%20Project%20Documentation.docx) · [PDF](Smash%20House%20POS%20-%20Project%20Documentation.pdf)
+Full documentation also as: [Word (.docx)](Smash%20House%20POS%20-%20Project%20Documentation.docx) · [PDF](Smash%20House%20POS%20-%20Project%20Documentation.pdf)
 
-## 1. Introduction
+---
 
-Smash House POS is a desktop point-of-sale system for a fast-food restaurant, built in C# with Windows Forms on .NET 8 and backed by a SQL Server LocalDB database. It covers the full life of an order: the cashier builds it, takes payment and prints a receipt, the kitchen receives it over the network and reports back when it is ready, and the manager reviews sales through reports and charts.
+## A. Problem Definition & Requirements
 
-The same program runs in two roles. A cashier or admin login opens the POS; a chef login opens the Kitchen Server. The two talk over TCP, so the kitchen can run on the same PC or on another PC in the restaurant.
+### Project Name
 
-| Item          | Value                                                        |
-|---------------|--------------------------------------------------------------|
-| Language / UI | C#, Windows Forms, GDI+                                      |
-| Framework     | .NET 8 (net8.0-windows)                                      |
-| Database      | SQL Server LocalDB, ADO.NET (Microsoft.Data.SqlClient 5.2.2) |
-| Networking    | TCP sockets, JSON messages with length-prefixed framing      |
-| Roles         | Admin, Cashier, Chef                                         |
+**Smash House POS** - a point-of-sale and kitchen order system for a fast-food restaurant.
 
-## 2. Problem Definition
+### Project Description
+
+Smash House POS is a Windows desktop application built in C# with Windows Forms on .NET 8, backed by a SQL Server LocalDB database. It covers the full life of an order: the cashier builds the order and takes payment, the program saves it and prints a receipt, the kitchen receives it over the network (TCP) and reports back when it is cooking and when it is ready, and the manager reviews sales through reports and charts.
+
+The same program runs in two roles. A cashier or admin login opens the **POS**; a chef login opens the **Kitchen Server**. The two talk over TCP, so the kitchen can run on the same PC or on another PC in the restaurant's network.
+
+### Problem Definition
 
 Small fast-food restaurants often take orders on paper or on a basic cash register. This causes four practical problems:
 
 - **Slow, error-prone ordering.** The cashier writes items and extras by hand and calculates totals and tax manually, so mistakes in prices and change are common.
-
 - **Weak communication with the kitchen.** Paper tickets get lost, arrive out of order, or are hard to read. The cashier does not know when an order is being prepared or when it is ready to serve.
-
 - **No reliable sales record.** Without a database there is no history of orders, no way to void or reprint one, and no audit trail of who changed what.
-
 - **No insight for the manager.** Daily revenue, best-selling items and revenue per category have to be counted by hand, so decisions about the menu and prices are guesswork.
 
-The restaurant needs one system that takes orders quickly, sends them to the kitchen instantly, stores every sale safely, and turns the stored data into clear reports.
+### Project Objectives
 
-## 3. Proposed Solution
+1. Make ordering fast and correct: menu tiles, extras, and automatic subtotal, 14% tax and total.
+2. Send every order to the kitchen instantly over the network, and send its status (cooking, ready) back to the cashier who placed it.
+3. Never lose a sale: save every order in the database first, and queue it if the kitchen is offline, then send it automatically when the connection returns.
+4. Keep a complete, searchable sales record with void, restore, reprint and an audit log of important actions.
+5. Give the manager clear reports: summary figures, a daily sales bar chart, a revenue-by-category pie chart and a best-sellers list, with CSV export.
+6. Keep the interface responsive at all times by running network and long database work in the background (threads, tasks and async / await).
+7. Handle errors safely: validate input, show clear messages for database and network problems, and never crash on a lost connection.
 
-We built **Smash House POS**, a role-based Windows desktop application with two cooperating parts:
+### Target Users & Main Actors
 
-- **POS (Cashier / Admin):** order taking with menu tiles, extras and automatic 14% tax; receipts drawn with GDI+; order history with void, restore and reprint; menu management; reports with charts; an audit log; and a Kitchen Link screen.
+| Actor | Role in the restaurant | What they can do in the program | Sample account |
+|---|---|---|---|
+| **Admin** (manager) | Runs the restaurant | Everything a cashier can do, plus Menu manager, Reports and Audit log | `admin` / `admin123` |
+| **Cashier** | Takes orders at the counter | New order, checkout, receipt, Order history (void / restore / reprint), Kitchen link | `cash` / `cash123` |
+| **Chef** | Prepares orders in the kitchen | Kitchen Server: receive tickets, mark *cooking* and *ready*, broadcast messages to cashiers | `kitchen` / `kitchen123` |
 
-- **Kitchen Server (Chef):** a TCP server that receives orders as ticket cards, lets the chef mark each one *cooking* then *ready*, and sends the status back to the cashier who placed it.
+The accounts are created by `Database/SmashHouse.sql`. Passwords are case-sensitive.
 
-On first start the program runs the SmashHouse.sql script, which creates the SmashHouseDB database and loads sample menu items, users and two weeks of orders, so the system works immediately.
+### Main Functional Requirements
 
-The project was delivered in five phases. Each phase is described in its own section below.
+| # | Requirement |
+|---|---|
+| FR-1 | Log in with a username and password; open the screens allowed for the user's role and hide the rest. |
+| FR-2 | Build an order from menu tiles, with category filter, live search, extras (add-ons) and quantity per line. |
+| FR-3 | Calculate subtotal, 14% tax and total automatically; choose Cash or Card; confirm and save the order. |
+| FR-4 | Show and reprint a receipt drawn with GDI+, and save it as an image. |
+| FR-5 | Search order history by date range, payment type and order number; void, restore, delete and reprint orders. |
+| FR-6 | Manage menu items, categories and add-ons (add, update, delete) with input validation and database rules. |
+| FR-7 | Produce reports for a date range: summary cards, daily sales bar chart, revenue-by-category pie chart, best sellers, CSV export. Long work runs in the background with a progress bar and Cancel. |
+| FR-8 | Record important actions in an audit log, and demonstrate a database transaction with commit and rollback. |
+| FR-9 | Run a kitchen TCP server that accepts many cashiers at once and shows each order as a ticket card. |
+| FR-10 | Send each order to the kitchen; queue orders while the kitchen is offline and send them when it reconnects. |
+| FR-11 | Send status updates (preparing, ready) and free text messages between the kitchen and the cashiers. |
+| FR-12 | Keep the connection checked with a heartbeat, and handle disconnects, timeouts and invalid data without crashing. |
 
-| Phase | Topic                  | Main files                                                                                                                                 |
-|-------|------------------------|--------------------------------------------------------------------------------------------------------------------------------------------|
-| 1     | GUI                    | LoginForm, MainForm, OrderForm, HistoryForm, MenuManagerForm, ReportsForm, AuditForm, KitchenLinkForm, KitchenForm, ReceiptForm, AboutForm |
-| 2     | Events                 | Event handlers in every form, KitchenLink / KitchenClient custom events                                                                    |
-| 3     | Visualisation          | ReportsForm (bar and pie charts), ReceiptRenderer, Gfx, MenuTile                                                                           |
-| 4     | Database design        | Database/SmashHouse.sql, Db.cs, Session.cs                                                                                                 |
-| 5     | Networking and threads | Protocol.cs, KitchenClient.cs, KitchenLink.cs, Kitchen/KitchenTcpServer.cs                                                                 |
+---
 
-### How to run
+## B. Technical Documentation
 
-1.  Open FastFoodPOS.sln in Visual Studio (SQL Server LocalDB is installed with Visual Studio).
+### Main Project Modules & Features
 
-2.  Run the first instance and log in as the cashier (cash / cash123).
+| Module | Main files | Features |
+|---|---|---|
+| Login & session | `LoginForm`, `Session.cs` | Login against the Users table, role (Admin / Cashier / Chef), show-password option |
+| Main window | `MainForm` | Menu bar, toolbar, side buttons per screen, status bar with user, kitchen link state and clock |
+| Ordering | `OrderForm`, `MenuTile.cs`, `Models.cs` | Menu tiles, search and category filter, extras, quantity, totals with tax, Cash / Card, checkout |
+| Receipt | `ReceiptForm`, `ReceiptRenderer.cs` | Receipt drawn with GDI+, reprint, save as image |
+| Order history | `HistoryForm` | Filters (date, payment, order #), DataGridView, void / restore / delete / reprint |
+| Menu manager | `MenuManagerForm` | CRUD for items, categories and add-ons with `BindingSource` + DataGridView, search, validation |
+| Reports | `ReportsForm` | Summary cards, bar chart and pie chart drawn with GDI+, best sellers, CSV export, progress bar and Cancel |
+| Audit log | `AuditForm` | Latest actions, transaction demo (Apply (Commit) / Test rollback) |
+| Data access | `Db.cs`, `Database/SmashHouse.sql` | ADO.NET (`SqlConnection`, `SqlCommand`, parameters, transactions), database setup script, error messages per SQL error |
+| Kitchen link (client) | `KitchenLink.cs`, `KitchenClient.cs`, `KitchenLinkForm` | Async TCP client, auto-connect, pending order queue, history, messages to the kitchen |
+| Kitchen Server | `Kitchen/KitchenForm.cs`, `Kitchen/KitchenTcpServer.cs` | TCP server, ticket cards, preparing / ready, broadcast, connected cashiers list, log file |
+| Shared protocol | `Protocol.cs` | Message types, JSON messages with length-prefixed framing |
+| Look & drawing | `Theme.cs`, `Gfx.cs`, `DoubleBufferedPanel.cs`, `Fmt.cs`, `AboutForm` | Shared colours and styles, drawing helpers, flicker-free panels, formatting |
 
-3.  Run a second instance and log in as the chef (kitchen / kitchen123). The Kitchen Server starts listening on port 5050.
+### Technologies Used
 
-4.  In the cashier window open **Kitchen link** and press **Connect** (address 127.0.0.1, port 5050).
+| Item | Value |
+|---|---|
+| Language / UI | C#, Windows Forms, GDI+ |
+| Framework | .NET 8 (`net8.0-windows`) |
+| IDE | Visual Studio 2022 |
+| Database | SQL Server LocalDB (`(localdb)\MSSQLLocalDB`), database `SmashHouseDB` |
+| Data access | ADO.NET with `Microsoft.Data.SqlClient` 5.2.2 (NuGet) |
+| Networking | `TcpListener` / `TcpClient`, JSON (`System.Text.Json`) with 4-byte length-prefixed frames |
+| Concurrency | `Task`, `async` / `await`, a dedicated background `Thread`, `lock`, `SemaphoreSlim`, `Interlocked`, `CancellationTokenSource`, `IProgress<int>` |
 
-5.  The admin account (admin / admin123) unlocks Menu manager, Reports and Audit log.
+### Project Structure
 
-## 4. Phase 1 - GUI
+```
+FastFoodPOS.sln                  Visual Studio solution
+FastFoodPOS.csproj               Project file (.NET 8 Windows Forms, NuGet reference)
+Program.cs                       Start-up: database setup, login, opens POS or Kitchen Server
+*Form.cs / *.Designer.cs / *.resx   Windows Forms screens
+Db.cs, Session.cs, Models.cs     Data access, logged-in user, data classes
+Protocol.cs, KitchenClient.cs, KitchenLink.cs   Network client side
+Kitchen/KitchenForm.cs, Kitchen/KitchenTcpServer.cs   Kitchen Server (network server side)
+Theme.cs, Gfx.cs, ReceiptRenderer.cs, MenuTile.cs, DoubleBufferedPanel.cs, Fmt.cs   Look and drawing
+Database/SmashHouse.sql          Database script (tables, constraints, sample data)
+docs/images/                     Screenshots and diagrams used in this README
+```
+
+**Configuration and resources:** the connection string is in `Db.cs` (`Db.ConnectionString`). `Database/SmashHouse.sql` is copied to the output folder on every build (`CopyToOutputDirectory` in the `.csproj`), and the program runs it from there. No `App.config` is needed.
+
+### Build & Run Instructions
+
+**Requirements**
+
+- Windows 10 or 11.
+- Visual Studio 2022 (17.8 or later) with the **.NET desktop development** workload (includes the .NET 8 SDK).
+- **SQL Server Express LocalDB**. It is usually installed with Visual Studio; if not, add it in Visual Studio Installer → Modify → Individual components → *SQL Server Express LocalDB*.
+- Internet on the first build, so NuGet can restore `Microsoft.Data.SqlClient`.
+
+**Build and run**
+
+1. Clone or download this repository.
+2. Open `FastFoodPOS.sln` in Visual Studio.
+3. Choose **Build → Build Solution** (Ctrl+Shift+B). NuGet packages are restored automatically.
+4. Press **F5** (Debug → Start Debugging).
+5. On the first start the program creates the database (see below), then shows the login screen.
+6. Log in with one of the accounts in [Target Users & Main Actors](#target-users--main-actors).
+
+**Running the POS and the Kitchen Server together (two instances)**
+
+The POS and the Kitchen Server are the same program, so run it twice:
+
+1. Start the first instance with **F5** and log in as the chef (`kitchen` / `kitchen123`). The Kitchen Server opens.
+2. Start a second instance: in Solution Explorer right-click the **FastFoodPOS** project → **Debug** → **Start New Instance**. (Or run `bin\Debug\net8.0-windows\FastFoodPOS.exe` directly.)
+3. Log in as the cashier (`cash` / `cash123`) or the admin (`admin` / `admin123`). The POS connects to the kitchen automatically.
+
+### Database Setup Instructions
+
+**Automatic (default):** nothing to do. Every time the program starts, `Db.Initialize()` connects to `(localdb)\MSSQLLocalDB` and runs `Database/SmashHouse.sql`. The script is safe to run again:
+
+- it creates the database `SmashHouseDB` only if it does not exist,
+- it creates each of the 8 tables only if it does not exist,
+- it inserts the sample data (categories, menu items, add-ons, users, about two weeks of orders, kitchen tickets, audit entries) only into empty tables.
+
+**Manual (optional):** open `Database/SmashHouse.sql` in Visual Studio (View → SQL Server Object Explorer) or SQL Server Management Studio, connect to `(localdb)\MSSQLLocalDB`, and execute the script.
+
+**Reset to the sample data:** close the program, delete the `SmashHouseDB` database (SQL Server Object Explorer → right-click → Delete), and start the program again. It will be created from the script.
+
+**Connection string** (`Db.cs`):
+
+```
+Server=(localdb)\MSSQLLocalDB;Database=SmashHouseDB;Integrated Security=True;TrustServerCertificate=True;Connect Timeout=30;
+```
+
+**If the database cannot be opened,** the program shows a message and exits. Check that LocalDB is installed and running from a command prompt:
+
+```
+sqllocaldb info
+sqllocaldb start MSSQLLocalDB
+```
+
+### Server Startup Instructions
+
+1. Start the program and log in as the chef (`kitchen` / `kitchen123`).
+2. The **Kitchen Server** window opens and the server **starts automatically on port 5050**. The log shows *Server listening on port 5050*.
+3. The top of the window shows this PC's IPv4 address(es). Cashiers on other PCs use one of these addresses to connect.
+4. To use another port: press **Stop server**, type the port (1 - 65535) and press **Start server**. If the port is already in use, a message says so.
+5. The server writes every event to the on-screen log and to `kitchen-server.log` in the program's folder.
+
+### Client Connection Instructions
+
+1. Start the program and log in as a cashier (`cash` / `cash123`) or the admin (`admin` / `admin123`).
+2. The POS **connects automatically** to `127.0.0.1`, port `5050` (or to the address last used in this session). The status bar shows *connected* in green, or *offline* in red with the number of queued orders.
+3. To connect manually or to another PC: open **Kitchen link**, type the kitchen PC's address and the port, and press **Connect**. Press **Disconnect** to close the connection.
+4. Place an order (**New order → Checkout**). It appears as a ticket on the Kitchen Server. If the kitchen is offline the order is queued and sent automatically when you connect again.
+5. When the chef presses **Start cooking** and **Mark READY**, the cashier's status bar turns gold with a sound, and Kitchen link records it. Kitchen link can also send a text message to the kitchen.
+
+### Required IP Address & Port Configuration
+
+| Setting | Value |
+|---|---|
+| Protocol | TCP |
+| Default port | **5050** (changeable on both sides, 1 - 65535; both sides must use the same port) |
+| Server listens on | All network cards of the kitchen PC (`IPAddress.Any`) |
+| Same PC (two instances) | Client address **`127.0.0.1`**, port **5050** - works with no extra setup |
+| Two PCs on one network | Client address = the kitchen PC's IPv4 address shown at the top of the Kitchen Server (for example `192.168.1.20`), port **5050** |
+
+**Firewall (two PCs only):** the first time the server starts, Windows may ask to allow network access - choose **Allow** for private networks. Or add the rule yourself from an Administrator command prompt on the kitchen PC:
+
+```
+netsh advfirewall firewall add rule name="Smash House Kitchen" dir=in action=allow protocol=TCP localport=5050
+```
+
+### Description of Multithreading & Asynchronous Programming Features
+
+- **Server accept loop** runs on the thread pool (`Task.Run` + `AcceptTcpClientAsync`), so the kitchen window never freezes while waiting for cashiers.
+- **One async handler per connected cashier**, so a slow cashier never holds up the others.
+- **A dedicated background thread** (*Kitchen heartbeat*) wakes every 15 seconds to PING all cashiers and refresh the list.
+- **Client receive loop** (`Task.Run`) listens for kitchen messages all the time and answers PING with PONG.
+- **async / await** for connect (5 s timeout), send (3 s) and disconnect (2 s), so the POS stays responsive.
+- **Broadcast with `Task.WhenAll`** sends to all cashiers in parallel.
+- **Reports and CSV export** run asynchronously with `IProgress<int>` for a live progress bar and `CancellationTokenSource` for a working **Cancel** button.
+- **Thread safety:** `lock` around shared lists and counters, a `SemaphoreSlim` write lock per connection, `Interlocked` IDs, `volatile` flags, and UI updates moved to the UI thread with `InvokeRequired` / `BeginInvoke`.
+
+Full details: [C.5 Networking and Threads](#c5-networking-and-threads).
+
+### Description of Network Application Features
+
+- **Client-server over TCP:** one Kitchen Server, any number of cashier POS clients, on the same PC or across the network.
+- **Message protocol:** JSON messages (HELLO, ORDER, ACK, PREPARING, READY, MSG, PING / PONG, SHUTDOWN, BYE, ERROR) sent as frames with a 4-byte length prefix, so messages are never split or merged.
+- **Order flow:** the order is saved in the database first, then sent to the kitchen; the kitchen confirms with ACK and later sends PREPARING and READY to the cashier who placed it.
+- **Offline queue:** orders made while the kitchen is unreachable are queued and sent automatically on reconnect.
+- **Messages:** the chef can broadcast a message to all cashiers; a cashier can send a note to the kitchen.
+- **Reliability:** heartbeat, timeouts, clean shutdown (SHUTDOWN / BYE), validation of incoming data, and a server log file.
+
+### Exception Handling & Reliability
+
+- Database errors (`SqlException`) are translated into clear messages by SQL error number (duplicate value, broken rule, missing value, value too long, invalid format, missing table, cannot open database) in `Db.ShowError`.
+- Input is validated before saving (required fields, numeric prices, port range), and the server rejects invalid orders with an ERROR reply.
+- Network errors are caught by type (`SocketException`, `IOException`, `TimeoutException`, `ObjectDisposedException`, `JsonException`, `InvalidDataException`) and shown as a readable reason in the log; a lost connection never crashes the program.
+- Orders are saved before they are sent, so a network problem can never lose a sale.
+
+### Quick Test Scenario
+
+1. Instance 1: log in as `kitchen` - the Kitchen Server starts on port 5050.
+2. Instance 2: log in as `cash` - the status bar shows the kitchen as connected.
+3. **New order**: add items with extras → **Checkout** → the receipt opens, and a ticket appears in the kitchen.
+4. Kitchen: **Start cooking**, then **Mark READY** - the cashier's status bar shows each update.
+5. Stop the Kitchen Server and place another order - it is queued. Start the server and press **Connect** in Kitchen link - the queued order is delivered.
+6. Log out and log in as `admin` - open **Reports**, press **Generate**, try **Export orders (CSV)**; open **Menu manager** and **Audit log** (try *Test rollback*).
+
+---
+
+## C. Detailed Documentation
+
+The sections below describe every screen (with screenshots), the events, the visualisation, the database design and the networking and threads in detail.
+
+### C.1 GUI Screens
 
 The interface has 11 screens. All POS screens share one look through Theme.Apply(): a light page colour, white panels, flat buttons, a red accent for the main action of each screen, and grids with soft row selection. Screens a role cannot use are hidden, not just disabled.
 
@@ -94,7 +275,7 @@ The interface has 11 screens. All POS screens share one look through Theme.Apply
 | Kitchen Server | After login as Chef                         | Chef           |
 | About          | Help menu, F1                               | Admin, Cashier |
 
-### 4.1 Login screen
+#### C.1.1 Login screen
 
 A small fixed window with the Smash House title, **Username** and **Password** boxes, a **Show password** check box, and **Log in** / **Cancel** buttons. Empty fields show a warning. A wrong username or password shows a message, clears the password box and puts the cursor back in it. The password check is case-sensitive. The role stored for the user decides which window opens next.
 
@@ -110,11 +291,11 @@ A small fixed window with the Smash House title, **Username** and **Password** b
 | cash         | cash123      | Cashier  | POS: orders, history, Kitchen link           |
 | kitchen      | kitchen123   | Chef     | Kitchen Server                               |
 
-### 4.2 Main window
+#### C.1.2 Main window
 
 The hub of the POS. It has a menu bar (**File**, **Go to**, **Help**), a toolbar, a side panel of buttons for each screen, and a welcome message. The status bar shows the logged-in user and role, the kitchen connection state (green *connected* or red *offline* with the number of queued orders) and a clock. When the kitchen sends news (order preparing, order ready, a message) the kitchen label turns gold for 8 seconds and a sound plays. **Log out** returns to the login screen.
 
-### 4.3 New order screen
+#### C.1.3 New order screen
 
 The main working screen for the cashier.
 
@@ -130,7 +311,7 @@ Checkout asks for confirmation, saves the order, sends it to the kitchen and ope
 
 <p align="center"><em>New order screen: menu tiles with category stripes, the extras panel, and the current order with Subtotal, Tax (14%), Total, payment choice and Checkout.</em></p>
 
-### 4.4 Receipt screen
+#### C.1.4 Receipt screen
 
 Shows the receipt as a paper slip: the burger logo, restaurant name, order number, date and time, payment method, each line with its extras, subtotal, tax and total. A voided order shows a red *VOID* stamp across the items. **Save as image...** exports the receipt as a PNG.
 
@@ -138,7 +319,7 @@ Shows the receipt as a paper slip: the burger logo, restaurant name, order numbe
 
 <p align="center"><em>Receipt screen: order #211 drawn with GDI+ (logo, items, subtotal, tax, total). Save as image... exports it as PNG.</em></p>
 
-### 4.5 Order history screen
+#### C.1.5 Order history screen
 
 Filters orders by date range (From / To), payment (All, Cash, Card) and order number. The top grid lists the matching orders with subtotal, tax, total, payment and status; voided orders are grey and struck through. The bottom grid shows the items of the selected order. A summary line gives the number of paid orders and the revenue. Buttons: **Reprint receipt**, **Void / Restore**, and **Delete order** (admin only).
 
@@ -146,7 +327,7 @@ Filters orders by date range (From / To), payment (All, Cash, Card) and order nu
 
 <p align="center"><em>Order history screen: date, payment and order-number filters, the orders grid, the items of the selected order, and Reprint / Void / Delete buttons.</em></p>
 
-### 4.6 Menu manager screen (admin)
+#### C.1.6 Menu manager screen (admin)
 
 Three tabs, each with a grid on one side and a details form on the other:
 
@@ -162,7 +343,7 @@ Inputs are checked before saving: the name is required (up to 100 characters), t
 
 <p align="center"><em>Menu manager screen (Menu items tab): grid with search and category filter, and the Item details form with Add, Update, Delete and Clear.</em></p>
 
-### 4.7 Reports screen (admin)
+#### C.1.7 Reports screen (admin)
 
 A date range (up to 31 days) and a **Generate** button (also F5). It shows four summary cards (Orders, Revenue, Average order, Items sold), a line with the top category, largest order and number of voided orders, a **Daily sales** bar chart, a **Revenue by category** pie chart, and a **Best sellers** grid with the top 5 items. A bottom bar shows a progress bar and percentage, a **Cancel** button, and **Export orders (CSV)**.
 
@@ -170,7 +351,7 @@ A date range (up to 31 days) and a **Generate** button (also F5). It shows four 
 
 <p align="center"><em>Reports screen: summary cards, the Daily sales bar chart and Revenue by category pie chart (both drawn with GDI+), the Best sellers grid, and the progress bar with Cancel and Export orders.</em></p>
 
-### 4.8 Audit log screen (admin)
+#### C.1.8 Audit log screen (admin)
 
 Lists the newest 200 actions (time, user, action), such as orders placed, voided, restored or deleted, and menu changes. The top panel is a transaction demo: choose a category and a percentage, then **Apply (Commit)** changes the prices and logs it, while **Test rollback** makes the second command fail on purpose so the price change is undone. A message shows the total price before, inside and after the transaction.
 
@@ -178,7 +359,7 @@ Lists the newest 200 actions (time, user, action), such as orders placed, voided
 
 <p align="center"><em>Audit log screen: newest actions first, and the transaction demo (Apply (Commit) / Test rollback) at the top.</em></p>
 
-### 4.9 Kitchen link screen
+#### C.1.9 Kitchen link screen
 
 The cashier's side of the network connection. It has the server address and port (default 127.0.0.1 : 5050), **Connect** and **Disconnect** buttons, the state (Connecting / Connected / Disconnected) and the count of queued and sent orders. Below are a box to send a text message to the kitchen and the full communication history. The window is not modal, so the cashier can keep it open while taking orders.
 
@@ -190,7 +371,7 @@ The cashier's side of the network connection. It has the server address and port
 
 <p align="center"><em>Kitchen link, kitchen not reachable: the connection is refused, so order #211 is queued (Queued orders: 1) and sent when the connection returns.</em></p>
 
-### 4.10 Kitchen Server screen (chef)
+#### C.1.10 Kitchen Server screen (chef)
 
 The kitchen display. The top bar has the port, **Start server**, **Stop server**, the listening state and this PC's IP addresses (for cashiers on other PCs). The centre is a board of ticket cards. Each card shows the order number, its age and state, the items with extras, and one action button: **Start cooking**, then **Mark READY**. The header colour changes with age: grey under 5 minutes, gold under 12, red after that. The right panel lists connected cashiers, a box to broadcast a message to all cashiers, and the server log. The window title shows the number of open tickets.
 
@@ -198,15 +379,15 @@ The kitchen display. The top bar has the port, **Start server**, **Stop server**
 
 <p align="center"><em>Kitchen Server screen: listening on port 5050, ticket card for order #212 with the Start cooking button, the connected cashier, and the server log.</em></p>
 
-### 4.11 About screen
+#### C.1.11 About screen
 
 Shows the drawn logo, the application name, version, course and the technologies used.
 
-## 5. Phase 2 - Events
+### C.2 Events
 
 The application is event-driven: every action starts from a Windows Forms event handler, and the network layer raises its own custom events that the forms subscribe to. Three kinds of events are used.
 
-### 5.1 Control events (user actions)
+#### C.2.1 Control events (user actions)
 
 | Screen         | Event                                | Handler                                                                        | What it does                                                                              |
 |----------------|--------------------------------------|--------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|
@@ -229,12 +410,12 @@ The application is event-driven: every action starts from a Windows Forms event 
 | Menu manager   | KeyPress                             | PriceBox_KeyPress                                                              | Accepts digits and one decimal point                                                      |
 | Menu manager   | Click                                | btnItemAdd_Click, btnItemUpdate_Click, btnCategoryDelete_Click, ...            | Insert, update and delete with validation                                                 |
 | Reports        | Click                                | btnGenerate_Click, btnExport_Click, btnCancelOperation_Click                   | Run or cancel a background operation                                                      |
-| Reports        | Paint                                | pnlBar_Paint, pnlPie_Paint                                                     | Draw the charts (see Phase 3)                                                             |
+| Reports        | Paint                                | pnlBar_Paint, pnlPie_Paint                                                     | Draw the charts (see C.3)                                                             |
 | Receipt        | Paint / Click                        | pnlPaper_Paint, btnSaveImage_Click                                             | Draw the receipt, save it as PNG                                                          |
 | Kitchen Server | Click                                | btnStart_Click, btnStop_Click, btnBroadcast_Click, Action_Click                | Start or stop the server, broadcast, move a ticket to cooking or ready                    |
 | Kitchen link   | Click / KeyDown                      | btnConnect_Click, btnSend_Click                                                | Connect to the kitchen, send a message (Enter also sends)                                 |
 
-### 5.2 Keyboard and timer events
+#### C.2.2 Keyboard and timer events
 
 KeyPreview = true lets each form catch keys before its controls do.
 
@@ -249,7 +430,7 @@ KeyPreview = true lets each form catch keys before its controls do.
 
 Timers raise Tick events: tmrClock updates the clock in the status bar, tmrNote returns the kitchen label to normal 8 seconds after a notification, and tmrAge in the Kitchen Server recolours ticket headers every 10 seconds.
 
-### 5.3 Custom events (publisher / subscriber)
+#### C.2.3 Custom events (publisher / subscriber)
 
 The network classes publish C# events and the forms subscribe to them, so the network code never touches a form directly.
 
@@ -261,13 +442,13 @@ The network classes publish C# events and the forms subscribe to them, so the ne
 | KitchenLink      | Notification                       | MainForm                  | Gold status label and sound for *preparing*, *ready* and messages |
 | KitchenTcpServer | Log, ClientsChanged, OrderReceived | KitchenForm               | Server log, cashier list, a new ticket card                       |
 
-Forms unsubscribe in FormClosed, so a closed form never receives an event. Because these events fire on background threads, each form passes the work to the UI thread through its UI() helper (InvokeRequired + BeginInvoke), explained in Phase 5.
+Forms unsubscribe in FormClosed, so a closed form never receives an event. Because these events fire on background threads, each form passes the work to the UI thread through its UI() helper (InvokeRequired + BeginInvoke), explained in C.5.
 
-## 6. Phase 3 - Visualisation
+### C.3 Visualisation
 
 All visuals are drawn by our own code with GDI+ (System.Drawing) inside Paint handlers. No chart library is used. Drawing uses anti-aliasing, and the drawing panels are double-buffered (DoubleBufferedPanel) so they do not flicker when resized.
 
-### 6.1 Daily sales bar chart (Reports)
+#### C.3.1 Daily sales bar chart (Reports)
 
 One bar per day in the chosen range (up to 31 days), showing that day's revenue including tax, from paid orders only.
 
@@ -281,21 +462,21 @@ One bar per day in the chosen range (up to 31 days), showing that day's revenue 
 
 **What it tells the manager:** which days are busiest and whether sales are rising or falling over the period.
 
-### 6.2 Revenue by category pie chart (Reports)
+#### C.3.2 Revenue by category pie chart (Reports)
 
 A pie with one slice per category, sized by revenue including tax. Each category has a fixed colour that is used everywhere in the app (Burgers red, Sides blue, Drinks green, Desserts gold), the same colour as the stripe on its menu tiles. Slices start at 12 o'clock and are separated by white edges. Slices large enough show their percentage inside; a legend beside the pie lists every category with its amount and percentage.
 
 **What it tells the manager:** which part of the menu brings in the money.
 
-### 6.3 Summary cards and Best sellers (Reports)
+#### C.3.3 Summary cards and Best sellers (Reports)
 
 Four large numbers (Orders, Revenue, Average order, Items sold) give the period at a glance. A line under them adds the top category, the largest order and the number of voided orders. The **Best sellers** grid lists the top 5 items by quantity with their revenue.
 
-### 6.4 Drawn receipt
+#### C.3.4 Drawn receipt
 
 ReceiptRenderer draws the receipt like a printed slip: logo, centred title, dashed separators, right-aligned prices in a fixed-width font, and a bold total. A voided order gets a semi-transparent red *VOID* stamp rotated -18 degrees across the items. The same code draws on screen and into a bitmap, so **Save as image** produces exactly what the cashier sees.
 
-### 6.5 Other visual elements
+#### C.3.5 Other visual elements
 
 - **Logo:** Gfx.DrawBurger draws the burger logo from shapes (bun, cheese, patty, lettuce, seeds). It is used on the receipt and the About screen.
 
@@ -307,7 +488,7 @@ ReceiptRenderer draws the receipt like a printed slip: logo, centred title, dash
 
 - **Status colours:** green for connected or listening, red for offline or stopped, gold for a new kitchen notification.
 
-## 7. Phase 4 - Database Design
+### C.4 Database Design
 
 The database SmashHouseDB runs on SQL Server LocalDB and has 8 tables. It is created by Database/SmashHouse.sql, which Db.Initialize() runs at start-up batch by batch (split on GO). Every CREATE TABLE and every sample-data insert is guarded with IF ... IS NULL / IF NOT EXISTS, so the script is safe to run on every start and never duplicates data.
 
@@ -317,7 +498,7 @@ The database SmashHouseDB runs on SQL Server LocalDB and has 8 tables. It is cre
 
 OrderLines is the centre of the design: it joins each order to the menu items it contains. Users, AddOns and AuditLog stand alone; AuditLog stores the user name as text so log rows survive if a user is removed.
 
-### 7.1 Tables
+#### C.4.1 Tables
 
 **Categories** - menu groups.
 
@@ -374,7 +555,7 @@ OrderLines is the centre of the design: it joins each order to the menu items it
 | ExtrasText  | NVARCHAR(200) | Null, names of the chosen extras             |
 | ExtrasPrice | DECIMAL(10,2) | Not null, default 0                          |
 
-**KitchenTickets** - a stored copy of a kitchen ticket's text, one per order. The script creates it with sample tickets; in the running system tickets reach the kitchen over the network (Phase 5).
+**KitchenTickets** - a stored copy of a kitchen ticket's text, one per order. The script creates it with sample tickets; in the running system tickets reach the kitchen over the network (C.5).
 
 | Column     | Type          | Rules                                                        |
 |------------|---------------|--------------------------------------------------------------|
@@ -391,7 +572,7 @@ OrderLines is the centre of the design: it joins each order to the menu items it
 | UserName   | NVARCHAR(50)  | Null (empty for system actions) |
 | ActionDate | DATETIME      | Not null, default GETDATE()     |
 
-### 7.2 Design decisions
+#### C.4.2 Design decisions
 
 - **Price history is kept.** OrderLines stores UnitPrice and ExtrasPrice at the moment of sale, so changing a menu price later never changes old orders or reports.
 
@@ -403,7 +584,7 @@ OrderLines is the centre of the design: it joins each order to the menu items it
 
 - **Audit trail.** Placing, voiding, restoring and deleting orders and changing prices each write an AuditLog row.
 
-### 7.3 Data access (ADO.NET)
+#### C.4.3 Data access (ADO.NET)
 
 - **Parameterised queries everywhere** (@Name, @Price, ...) with explicit types and sizes, which prevents SQL injection.
 
@@ -415,7 +596,7 @@ OrderLines is the centre of the design: it joins each order to the menu items it
 
 - **Friendly errors.** Db.ShowError turns SQL error numbers into clear messages, for example 2627/2601 duplicate name, 547 a linked record or rule, 515 a missing value, 1205 deadlock, -2 timeout.
 
-## 8. Phase 5 - Networking and Threads
+### C.5 Networking and Threads
 
 The cashier POS and the kitchen communicate over **TCP** in a client-server model. The Kitchen Server (chef) listens on a port (default 5050) and any number of cashier POS clients connect to it, on the same PC (127.0.0.1) or across the local network. The server shows this PC's IPv4 addresses so cashiers on other PCs know where to connect.
 
@@ -425,7 +606,7 @@ The cashier POS and the kitchen communicate over **TCP** in a client-server mode
 
 Each POS saves the order to the database, then sends it to the kitchen; status updates come back on the same connection.
 
-### 8.1 Protocol
+#### C.5.1 Protocol
 
 Every message is a NetMessage object (Type, Sender, OrderNo, Text, Total, Time) serialised to JSON with System.Text.Json and encoded as UTF-8. Because TCP is a stream and does not keep message boundaries, each message is sent as a **frame**: a 4-byte big-endian length followed by the JSON body. The reader first reads exactly 4 bytes, then exactly that many bytes (ReadExactAsync loops until the full count arrives). Frames larger than 1,000,000 bytes or with a length of zero or less are rejected as invalid.
 
@@ -442,7 +623,7 @@ Every message is a NetMessage object (Type, Sender, OrderNo, Text, Total, Time) 
 | BYE         | Cashier to kitchen         | The cashier is disconnecting cleanly                               |
 | ERROR       | Kitchen to cashier         | The request was invalid (for example an order with no items)       |
 
-### 8.2 Life of an order
+#### C.5.2 Life of an order
 
 1.  The cashier presses **Checkout**. The order is saved in the database first, so a network problem can never lose a sale.
 
@@ -456,7 +637,7 @@ Every message is a NetMessage object (Type, Sender, OrderNo, Text, Total, Time) 
 
 6.  When the connection comes back, FlushPendingAsync sends every queued order in order.
 
-### 8.3 Threads and asynchronous work
+#### C.5.3 Threads and asynchronous work
 
 | Where                     | Mechanism                                                                             | Why                                                                                                     |
 |---------------------------|---------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------|
@@ -468,7 +649,7 @@ Every message is a NetMessage object (Type, Sender, OrderNo, Text, Total, Time) 
 | Broadcast                 | Task.WhenAll                                                                          | Sends to all cashiers in parallel and counts how many received it                                       |
 | Reports and CSV export    | async queries, Task.Run for the file write, IProgress\<int\>, CancellationTokenSource | Long work runs in the background with a live progress bar and a working **Cancel** button               |
 
-### 8.4 Thread safety
+#### C.5.4 Thread safety
 
 - **Locks.** Shared lists (connected clients, pending orders, history) and counters are only touched inside lock (sync). The server copies the client list into a snapshot before looping over it, so a cashier joining or leaving during a broadcast cannot break the loop. Interlocked.Increment gives each client a unique ID.
 
@@ -480,6 +661,6 @@ Every message is a NetMessage object (Type, Sender, OrderNo, Text, Total, Time) 
 
 - **Clean shutdown.** A CancellationTokenSource stops all loops. Stopping the server sends SHUTDOWN to every cashier, stops the listener and closes every socket; logging out of the POS closes the client connection. Teardown closes the socket, stream and token exactly once, whichever thread notices the problem first.
 
-### 8.5 Error handling and logging
+#### C.5.5 Error handling and logging
 
 Network errors are caught by type (SocketException, IOException, TimeoutException, ObjectDisposedException, JsonException, InvalidDataException), and each becomes a clear reason in the log, such as *The kitchen closed the connection* or *Network error: ...*. Port input is checked to be 1 to 65535, and a port already in use gets its own message. The server writes every event to the on-screen log and to kitchen-server.log next to the program.
