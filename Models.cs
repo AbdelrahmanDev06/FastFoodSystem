@@ -64,19 +64,3 @@ public class Order
     public decimal Tax => Math.Round(Subtotal * App.TaxRate, 2);
     public decimal Total => Subtotal + Tax;
 }
-
-public class KitchenTicket
-{
-    public int OrderNo { get; set; }
-    public DateTime Created { get; set; }
-    public string Lines { get; set; } = "";
-
-    public int AgeMinutes
-    {
-        get
-        {
-            int minutes = (int)(DateTime.Now - Created).TotalMinutes;
-            return minutes < 0 ? 0 : minutes;
-        }
-    }
-}

@@ -30,14 +30,15 @@ public partial class ReportsForm : Form
         colBestRevenue.DataPropertyName = "Revenue";
         colBestRevenue.DefaultCellStyle.Format = "N2";
 
+        BuildOperationBar();
         Theme.Apply(this);
     }
 
-    private void ReportsForm_Load(object sender, EventArgs e)
+    private async void ReportsForm_Load(object sender, EventArgs e)
     {
         dtpFrom.Value = DateTime.Today.AddDays(-13);
         dtpTo.Value = DateTime.Today;
-        Generate();
+        await GenerateAsync();
     }
 
     private void ReportsForm_KeyDown(object sender, KeyEventArgs e)
@@ -46,9 +47,9 @@ public partial class ReportsForm : Form
         else if (e.KeyCode == Keys.Escape) Close();
     }
 
-    private void btnGenerate_Click(object sender, EventArgs e)
+    private async void btnGenerate_Click(object sender, EventArgs e)
     {
-        Generate();
+        await GenerateAsync();
     }
 
     private static void AddRangeParameters(SqlCommand cmd, DateTime from, DateTime end)
@@ -58,17 +59,84 @@ public partial class ReportsForm : Form
         Db.AddDecimal(cmd, "@Tax", App.TaxRate, 5, 4);
     }
 
-    private static object Scalar(SqlConnection con, string sql, DateTime from, DateTime end)
+    private const int DemoDelayMs = 150;
+
+    private CancellationTokenSource cts;
+    private bool opActive;
+    private ProgressBar prgOperation;
+    private Label lblOperation;
+    private Button btnCancelOperation;
+    private Button btnExport;
+
+    private sealed class ReportData
     {
-        using SqlCommand cmd = new SqlCommand(sql, con);
-        AddRangeParameters(cmd, from, end);
-        return cmd.ExecuteScalar();
+        public int OrderCount, ItemsSold, Voided;
+        public decimal Revenue, Average;
+        public object Largest, TopCategory;
+        public List<DayBar> Days = new List<DayBar>();
+        public List<Slice> Slices = new List<Slice>();
+        public DataTable Best = new DataTable();
     }
 
-    private bool Generate()
+    private void BuildOperationBar()
     {
-        DateTime from = dtpFrom.Value.Date;
-        DateTime to = dtpTo.Value.Date;
+        Panel bar = new Panel();
+        bar.Name = "pnlOperation";
+        bar.Dock = DockStyle.Bottom;
+        bar.Height = 44;
+        bar.BackColor = Color.White;
+
+        prgOperation = new ProgressBar { Location = new Point(12, 12), Size = new Size(300, 20), Minimum = 0, Maximum = 100 };
+        lblOperation = new Label { Text = "Ready", Location = new Point(324, 12), Size = new Size(380, 22), TextAlign = ContentAlignment.MiddleLeft };
+
+        btnCancelOperation = new Button { Text = "Cancel", Location = new Point(716, 6), Size = new Size(100, 32), Enabled = false };
+        btnCancelOperation.Click += btnCancelOperation_Click;
+
+        btnExport = new Button { Text = "Export orders (CSV)", Location = new Point(824, 6), Size = new Size(144, 32) };
+        btnExport.Click += btnExport_Click;
+
+        bar.Controls.Add(prgOperation);
+        bar.Controls.Add(lblOperation);
+        bar.Controls.Add(btnCancelOperation);
+        bar.Controls.Add(btnExport);
+        Controls.Add(bar);
+
+        ClientSize = new Size(ClientSize.Width, ClientSize.Height + bar.Height);
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        cts?.Cancel();
+        base.OnFormClosing(e);
+    }
+
+    private void SetOperation(string text, int value)
+    {
+        lblOperation.Text = text;
+        prgOperation.Value = Math.Clamp(value, 0, 100);
+    }
+
+    private void SetBusy(bool busy)
+    {
+        btnGenerate.Enabled = !busy;
+        btnExport.Enabled = !busy;
+        dtpFrom.Enabled = dtpTo.Enabled = !busy;
+        btnCancelOperation.Enabled = busy;
+    }
+
+    private void btnCancelOperation_Click(object sender, EventArgs e)
+    {
+        if (cts == null) return;
+        cts.Cancel();
+        lblOperation.Text = "Cancelling...";
+        btnCancelOperation.Enabled = false;
+    }
+
+    private bool ReadRange(out DateTime from, out DateTime to)
+    {
+        from = dtpFrom.Value.Date;
+        to = dtpTo.Value.Date;
+
         if (from > to)
         {
             MessageBox.Show("The start date must not be after the end date.", App.Title,
@@ -83,107 +151,293 @@ public partial class ReportsForm : Form
             dtpFrom.Focus();
             return false;
         }
+        return true;
+    }
 
-        DateTime end = to.AddDays(1);
-        string totalExpr = "t.Sub + ROUND(t.Sub * @Tax, 2)";
+    private async Task RunOperationAsync(Func<IProgress<int>, CancellationToken, Task<string>> work)
+    {
+        if (cts != null) return;
+
+        cts = new CancellationTokenSource();
+        CancellationToken token = cts.Token;
+        opActive = true;
+        SetBusy(true);
+        SetOperation("In progress... 0%", 0);
+
+        IProgress<int> progress = new Progress<int>(value =>
+        {
+            if (opActive && !IsDisposed) SetOperation("In progress... " + value + "%", value);
+        });
 
         try
         {
-            using SqlConnection con = new SqlConnection(Db.ConnectionString);
-            con.Open();
-
-            int orderCount = Convert.ToInt32(Scalar(con, "SELECT COUNT(*) FROM (" + PaidOrders + ") t", from, end));
-            decimal revenue = Convert.ToDecimal(Scalar(con, "SELECT ISNULL(SUM(" + totalExpr + "), 0) FROM (" + PaidOrders + ") t", from, end));
-            decimal average = Convert.ToDecimal(Scalar(con, "SELECT ISNULL(AVG(" + totalExpr + "), 0) FROM (" + PaidOrders + ") t", from, end));
-            object largest = Scalar(con, "SELECT MAX(" + totalExpr + ") FROM (" + PaidOrders + ") t", from, end);
-
-            int itemsSold = Convert.ToInt32(Scalar(con,
-                @"SELECT ISNULL(SUM(l.Qty), 0)
-                  FROM OrderLines l INNER JOIN Orders o ON o.OrderID = l.OrderID
-                  WHERE o.Status = N'Paid' AND o.OrderDate >= @From AND o.OrderDate < @To", from, end));
-
-            int voided = Convert.ToInt32(Scalar(con,
-                "SELECT COUNT(*) FROM Orders WHERE Status = N'Voided' AND OrderDate >= @From AND OrderDate < @To", from, end));
-
-            object topCategory = Scalar(con,
-                @"SELECT TOP 1 c.CategoryName
-                  FROM OrderLines l
-                  INNER JOIN Orders o ON o.OrderID = l.OrderID
-                  INNER JOIN MenuItems m ON m.ItemID = l.ItemID
-                  INNER JOIN Categories c ON c.CategoryID = m.CategoryID
-                  WHERE o.Status = N'Paid' AND o.OrderDate >= @From AND o.OrderDate < @To
-                  GROUP BY c.CategoryID, c.CategoryName
-                  ORDER BY SUM(l.Qty) DESC", from, end);
-
-            lblOrders.Text = Fmt.Int(orderCount);
-            lblRevenue.Text = Fmt.Money(revenue);
-            lblAverage.Text = Fmt.Money(average);
-            lblItemsSold.Text = Fmt.Int(itemsSold);
-
-            string largestText = largest == null || largest is DBNull ? "-" : Fmt.Money(Convert.ToDecimal(largest));
-            string topText = topCategory == null || topCategory is DBNull ? "-" : (string)topCategory;
-            lblExtra.Text = "Top category: " + topText + "   |   Largest order: " + largestText + "   |   Voided orders: " + voided;
-
-            Dictionary<DateTime, decimal> perDay = new Dictionary<DateTime, decimal>();
-            using (SqlCommand cmd = new SqlCommand(
-                "SELECT CAST(t.OrderDate AS DATE) AS Day, SUM(" + totalExpr + ") AS Total FROM (" + PaidOrders + ") t GROUP BY CAST(t.OrderDate AS DATE)", con))
-            {
-                AddRangeParameters(cmd, from, end);
-                using SqlDataReader reader = cmd.ExecuteReader();
-                while (reader.Read())
-                    perDay[reader.GetDateTime(0).Date] = reader.GetDecimal(1);
-            }
-
-            days = new List<DayBar>();
-            for (DateTime d = from; d <= to; d = d.AddDays(1))
-            {
-                decimal value;
-                perDay.TryGetValue(d, out value);
-                days.Add(new DayBar { Day = d, Total = value });
-            }
-
-            slices = new List<Slice>();
-            using (SqlCommand cmd = new SqlCommand(
-                @"SELECT c.CategoryName, SUM((l.UnitPrice + l.ExtrasPrice) * l.Qty) * (1 + @Tax) AS Value
-                  FROM OrderLines l
-                  INNER JOIN Orders o ON o.OrderID = l.OrderID
-                  INNER JOIN MenuItems m ON m.ItemID = l.ItemID
-                  INNER JOIN Categories c ON c.CategoryID = m.CategoryID
-                  WHERE o.Status = N'Paid' AND o.OrderDate >= @From AND o.OrderDate < @To
-                  GROUP BY c.CategoryID, c.CategoryName
-                  ORDER BY c.CategoryID", con))
-            {
-                AddRangeParameters(cmd, from, end);
-                using SqlDataReader reader = cmd.ExecuteReader();
-                while (reader.Read())
-                    slices.Add(new Slice { Name = reader.GetString(0), Value = reader.GetDecimal(1) });
-            }
-
-            DataTable best = new DataTable();
-            using (SqlCommand cmd = new SqlCommand(
-                @"SELECT TOP 5 m.ItemName, SUM(l.Qty) AS Qty, SUM((l.UnitPrice + l.ExtrasPrice) * l.Qty) AS Revenue
-                  FROM OrderLines l
-                  INNER JOIN Orders o ON o.OrderID = l.OrderID
-                  INNER JOIN MenuItems m ON m.ItemID = l.ItemID
-                  WHERE o.Status = N'Paid' AND o.OrderDate >= @From AND o.OrderDate < @To
-                  GROUP BY m.ItemID, m.ItemName
-                  ORDER BY SUM(l.Qty) DESC, m.ItemName", con))
-            {
-                AddRangeParameters(cmd, from, end);
-                using SqlDataAdapter adapter = new SqlDataAdapter(cmd);
-                adapter.Fill(best);
-            }
-            dgvBest.DataSource = best;
+            string done = await work(progress, token);
+            opActive = false;
+            if (!IsDisposed) SetOperation(done, 100);
+        }
+        catch (OperationCanceledException)
+        {
+            opActive = false;
+            if (!IsDisposed) SetOperation("Cancelled", 0);
+        }
+        catch (SqlException) when (token.IsCancellationRequested)
+        {
+            opActive = false;
+            if (!IsDisposed) SetOperation("Cancelled", 0);
         }
         catch (SqlException ex)
         {
-            Db.ShowError(ex);
-            return false;
+            opActive = false;
+            if (!IsDisposed)
+            {
+                SetOperation("Failed", 0);
+                Db.ShowError(ex);
+            }
         }
+        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+        {
+            opActive = false;
+            if (!IsDisposed)
+            {
+                SetOperation("Failed", 0);
+                MessageBox.Show("The file could not be written:\r\n" + ex.Message, App.Title,
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+        finally
+        {
+            opActive = false;
+            cts.Dispose();
+            cts = null;
+            if (!IsDisposed) SetBusy(false);
+        }
+    }
+
+    private async Task GenerateAsync()
+    {
+        if (cts != null) return;
+        if (!ReadRange(out DateTime from, out DateTime to)) return;
+
+        await RunOperationAsync(async (progress, token) =>
+        {
+            ReportData data = await LoadReportAsync(from, to, progress, token);
+            if (IsDisposed) return "Closed";
+            ShowReport(data);
+            return "Completed";
+        });
+    }
+
+    private static async Task<object> ScalarAsync(SqlConnection con, string sql, DateTime from, DateTime end, CancellationToken ct)
+    {
+        using SqlCommand cmd = new SqlCommand(sql, con);
+        AddRangeParameters(cmd, from, end);
+        return await cmd.ExecuteScalarAsync(ct);
+    }
+
+    private async Task<ReportData> LoadReportAsync(DateTime from, DateTime to, IProgress<int> progress, CancellationToken ct)
+    {
+        DateTime end = to.AddDays(1);
+        string totalExpr = "t.Sub + ROUND(t.Sub * @Tax, 2)";
+        ReportData d = new ReportData();
+
+        const int steps = 10;
+        int step = 0;
+        async Task Advance()
+        {
+            step++;
+            progress.Report(step * 100 / steps);
+            if (DemoDelayMs > 0) await Task.Delay(DemoDelayMs, ct);
+            ct.ThrowIfCancellationRequested();
+        }
+
+        using SqlConnection con = new SqlConnection(Db.ConnectionString);
+        await con.OpenAsync(ct);
+
+        d.OrderCount = Convert.ToInt32(await ScalarAsync(con, "SELECT COUNT(*) FROM (" + PaidOrders + ") t", from, end, ct));
+        await Advance();
+
+        d.Revenue = Convert.ToDecimal(await ScalarAsync(con, "SELECT ISNULL(SUM(" + totalExpr + "), 0) FROM (" + PaidOrders + ") t", from, end, ct));
+        await Advance();
+
+        d.Average = Convert.ToDecimal(await ScalarAsync(con, "SELECT ISNULL(AVG(" + totalExpr + "), 0) FROM (" + PaidOrders + ") t", from, end, ct));
+        await Advance();
+
+        d.Largest = await ScalarAsync(con, "SELECT MAX(" + totalExpr + ") FROM (" + PaidOrders + ") t", from, end, ct);
+        await Advance();
+
+        d.ItemsSold = Convert.ToInt32(await ScalarAsync(con,
+            @"SELECT ISNULL(SUM(l.Qty), 0)
+              FROM OrderLines l INNER JOIN Orders o ON o.OrderID = l.OrderID
+              WHERE o.Status = N'Paid' AND o.OrderDate >= @From AND o.OrderDate < @To", from, end, ct));
+        await Advance();
+
+        d.Voided = Convert.ToInt32(await ScalarAsync(con,
+            "SELECT COUNT(*) FROM Orders WHERE Status = N'Voided' AND OrderDate >= @From AND OrderDate < @To", from, end, ct));
+        await Advance();
+
+        d.TopCategory = await ScalarAsync(con,
+            @"SELECT TOP 1 c.CategoryName
+              FROM OrderLines l
+              INNER JOIN Orders o ON o.OrderID = l.OrderID
+              INNER JOIN MenuItems m ON m.ItemID = l.ItemID
+              INNER JOIN Categories c ON c.CategoryID = m.CategoryID
+              WHERE o.Status = N'Paid' AND o.OrderDate >= @From AND o.OrderDate < @To
+              GROUP BY c.CategoryID, c.CategoryName
+              ORDER BY SUM(l.Qty) DESC", from, end, ct);
+        await Advance();
+
+        Dictionary<DateTime, decimal> perDay = new Dictionary<DateTime, decimal>();
+        using (SqlCommand cmd = new SqlCommand(
+            "SELECT CAST(t.OrderDate AS DATE) AS Day, SUM(" + totalExpr + ") AS Total FROM (" + PaidOrders + ") t GROUP BY CAST(t.OrderDate AS DATE)", con))
+        {
+            AddRangeParameters(cmd, from, end);
+            using SqlDataReader reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+                perDay[reader.GetDateTime(0).Date] = reader.GetDecimal(1);
+        }
+        for (DateTime day = from; day <= to; day = day.AddDays(1))
+        {
+            decimal value;
+            perDay.TryGetValue(day, out value);
+            d.Days.Add(new DayBar { Day = day, Total = value });
+        }
+        await Advance();
+
+        using (SqlCommand cmd = new SqlCommand(
+            @"SELECT c.CategoryName, SUM((l.UnitPrice + l.ExtrasPrice) * l.Qty) * (1 + @Tax) AS Value
+              FROM OrderLines l
+              INNER JOIN Orders o ON o.OrderID = l.OrderID
+              INNER JOIN MenuItems m ON m.ItemID = l.ItemID
+              INNER JOIN Categories c ON c.CategoryID = m.CategoryID
+              WHERE o.Status = N'Paid' AND o.OrderDate >= @From AND o.OrderDate < @To
+              GROUP BY c.CategoryID, c.CategoryName
+              ORDER BY c.CategoryID", con))
+        {
+            AddRangeParameters(cmd, from, end);
+            using SqlDataReader reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+                d.Slices.Add(new Slice { Name = reader.GetString(0), Value = reader.GetDecimal(1) });
+        }
+        await Advance();
+
+        using (SqlCommand cmd = new SqlCommand(
+            @"SELECT TOP 5 m.ItemName, SUM(l.Qty) AS Qty, SUM((l.UnitPrice + l.ExtrasPrice) * l.Qty) AS Revenue
+              FROM OrderLines l
+              INNER JOIN Orders o ON o.OrderID = l.OrderID
+              INNER JOIN MenuItems m ON m.ItemID = l.ItemID
+              WHERE o.Status = N'Paid' AND o.OrderDate >= @From AND o.OrderDate < @To
+              GROUP BY m.ItemID, m.ItemName
+              ORDER BY SUM(l.Qty) DESC, m.ItemName", con))
+        {
+            AddRangeParameters(cmd, from, end);
+            using SqlDataReader reader = await cmd.ExecuteReaderAsync(ct);
+            d.Best.Load(reader);
+        }
+        await Advance();
+
+        return d;
+    }
+
+    private void ShowReport(ReportData d)
+    {
+        lblOrders.Text = Fmt.Int(d.OrderCount);
+        lblRevenue.Text = Fmt.Money(d.Revenue);
+        lblAverage.Text = Fmt.Money(d.Average);
+        lblItemsSold.Text = Fmt.Int(d.ItemsSold);
+
+        string largestText = d.Largest == null || d.Largest is DBNull ? "-" : Fmt.Money(Convert.ToDecimal(d.Largest));
+        string topText = d.TopCategory == null || d.TopCategory is DBNull ? "-" : (string)d.TopCategory;
+        lblExtra.Text = "Top category: " + topText + "   |   Largest order: " + largestText + "   |   Voided orders: " + d.Voided;
+
+        days = d.Days;
+        slices = d.Slices;
+        dgvBest.DataSource = d.Best;
 
         pnlBar.Invalidate();
         pnlPie.Invalidate();
-        return true;
+    }
+
+    private async void btnExport_Click(object sender, EventArgs e)
+    {
+        if (cts != null) return;
+        if (!ReadRange(out DateTime from, out DateTime to)) return;
+
+        using SaveFileDialog dialog = new SaveFileDialog();
+        dialog.Filter = "CSV file (*.csv)|*.csv";
+        dialog.FileName = "orders_" + from.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + "_" + to.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + ".csv";
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        string path = dialog.FileName;
+        await RunOperationAsync((progress, token) => ExportOrdersAsync(path, from, to, progress, token));
+    }
+
+    private async Task<string> ExportOrdersAsync(string path, DateTime from, DateTime to, IProgress<int> progress, CancellationToken ct)
+    {
+        DateTime end = to.AddDays(1);
+        DataTable rows = new DataTable();
+
+        using (SqlConnection con = new SqlConnection(Db.ConnectionString))
+        {
+            await con.OpenAsync(ct);
+            using SqlCommand cmd = new SqlCommand(
+                @"SELECT o.OrderID, o.OrderDate, o.Payment, o.Status, SUM((l.UnitPrice + l.ExtrasPrice) * l.Qty) AS Sub
+                  FROM Orders o INNER JOIN OrderLines l ON l.OrderID = o.OrderID
+                  WHERE o.OrderDate >= @From AND o.OrderDate < @To
+                  GROUP BY o.OrderID, o.OrderDate, o.Payment, o.Status
+                  ORDER BY o.OrderID", con);
+            cmd.Parameters.Add("@From", SqlDbType.DateTime).Value = from;
+            cmd.Parameters.Add("@To", SqlDbType.DateTime).Value = end;
+            using SqlDataReader reader = await cmd.ExecuteReaderAsync(ct);
+            rows.Load(reader);
+        }
+
+        int written = await Task.Run(() => WriteCsv(path, rows, progress, ct), ct);
+        return "Completed - " + written + " orders exported";
+    }
+
+    private static int WriteCsv(string path, DataTable rows, IProgress<int> progress, CancellationToken ct)
+    {
+        string temp = path + ".tmp";
+        bool finished = false;
+
+        try
+        {
+            using (StreamWriter writer = new StreamWriter(temp, false, new System.Text.UTF8Encoding(true)))
+            {
+                writer.WriteLine("OrderID,Date,Payment,Status,Subtotal,Tax,Total");
+
+                for (int i = 0; i < rows.Rows.Count; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+
+                    DataRow row = rows.Rows[i];
+                    decimal sub = Convert.ToDecimal(row["Sub"]);
+                    decimal tax = Math.Round(sub * App.TaxRate, 2);
+
+                    writer.WriteLine(string.Join(",",
+                        row["OrderID"],
+                        Fmt.Stamp(Convert.ToDateTime(row["OrderDate"])),
+                        row["Payment"],
+                        row["Status"],
+                        sub.ToString("0.00", CultureInfo.InvariantCulture),
+                        tax.ToString("0.00", CultureInfo.InvariantCulture),
+                        (sub + tax).ToString("0.00", CultureInfo.InvariantCulture)));
+
+                    if (DemoDelayMs > 0) Thread.Sleep(DemoDelayMs / 10);
+                    progress.Report((i + 1) * 100 / rows.Rows.Count);
+                }
+            }
+
+            ct.ThrowIfCancellationRequested();
+            File.Move(temp, path, true);
+            finished = true;
+            progress.Report(100);
+            return rows.Rows.Count;
+        }
+        finally
+        {
+            if (!finished && File.Exists(temp)) File.Delete(temp);
+        }
     }
 
     private static decimal NiceMax(decimal max)

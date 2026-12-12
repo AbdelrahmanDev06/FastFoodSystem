@@ -347,7 +347,7 @@ public partial class OrderForm : Form
         SetNote("Order cleared.");
     }
 
-    private void btnCheckout_Click(object sender, EventArgs e)
+    private async void btnCheckout_Click(object sender, EventArgs e)
     {
         if (cart.Count == 0)
         {
@@ -370,10 +370,16 @@ public partial class OrderForm : Form
         cart.Clear();
         RefreshCart(null);
         rbCash.Checked = true;
-        SetNote("Order #" + orderId + " saved and sent to the kitchen.");
+        SetNote("Order #" + orderId + " saved. Sending it to the kitchen...");
 
         Order order = Db.LoadOrder(orderId);
         if (order == null) return;
+
+        bool delivered = await KitchenLink.SendOrderAsync(order);
+        if (IsDisposed) return;
+        SetNote(delivered
+            ? "Order #" + orderId + " saved and sent to the kitchen."
+            : "Order #" + orderId + " saved. The kitchen is offline - it will be sent when the connection is back.");
 
         using (ReceiptForm receipt = new ReceiptForm(order))
             receipt.ShowDialog(this);
@@ -425,15 +431,6 @@ public partial class OrderForm : Form
                 int rows = cmd.ExecuteNonQuery();
                 if (rows != 1)
                     throw new InvalidOperationException("An order line was not saved.");
-            }
-
-            string ticketSql = "INSERT INTO KitchenTickets (OrderID, CreatedAt, TicketText) VALUES (@OrderID, @Created, @Text)";
-            using (SqlCommand cmd = new SqlCommand(ticketSql, con, transaction))
-            {
-                cmd.Parameters.Add("@OrderID", SqlDbType.Int).Value = orderId;
-                cmd.Parameters.Add("@Created", SqlDbType.DateTime).Value = now;
-                cmd.Parameters.Add("@Text", SqlDbType.NVarChar, -1).Value = Db.TicketText(cart);
-                cmd.ExecuteNonQuery();
             }
 
             Db.WriteAudit(con, transaction, "Order #" + orderId + " placed (" + payment + ", " + Fmt.Money(total) + ")");
