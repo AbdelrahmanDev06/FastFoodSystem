@@ -17,7 +17,7 @@
 [B. Technical Documentation](#b-technical-documentation) ·
 [C. Detailed Documentation (screens, events, charts, database, networking)](#c-detailed-documentation)
 
-Full documentation also as: [Word (.docx)](Smash%20House%20POS%20-%20Project%20Documentation.docx) · [PDF](Smash%20House%20POS%20-%20Project%20Documentation.pdf)
+Full documentation also as a Word file: [Smash House POS - Project Documentation.docx](Smash%20House%20POS%20-%20Project%20Documentation.docx)
 
 ---
 
