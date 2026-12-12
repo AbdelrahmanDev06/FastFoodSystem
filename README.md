@@ -3,6 +3,9 @@
 Fast food point of sale system - CS 312 project.
 C# Windows Forms (.NET 8) + SQL Server LocalDB.
 
+## Documentation
+Full project documentation: `Smash House POS - Project Documentation.docx`
+
 ## Run
 1. Open `FastFoodPOS.sln` in Visual Studio 2022.
 2. Press F5. The database (SmashHouseDB) is created automatically on first run from `Database/SmashHouse.sql`.
